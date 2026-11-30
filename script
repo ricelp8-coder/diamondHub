@@ -27,18 +27,48 @@ if started and os.clock() - started < 120 then
 end
 env.__DiamondLoaderBusy[url] = os.clock()
 local ok, reason = pcall(function()
-    local source = game:HttpGet(url)
-    local run, compileError = loadstring(source, "DiamondHubRelease")
-    if not run then error("compile error: " .. tostring(compileError), 0) end
     local hasFiles = type(isfolder) == "function"
         and type(makefolder) == "function" and type(writefile) == "function"
+    -- raw.githubusercontent sometimes answers with an HTML error page (rate limit, outage, ISP block):
+    -- such a page is never compiled; retry, then a CDN mirror, then the last copy that worked
+    local cachePath = release.Folder .. "/Hub.lua"
+    local function looksLikeCode(s)
+        return type(s) == "string" and #s > 200 and not s:sub(1, 300):find("<", 1, true)
+    end
+    local sources = {}
+    for attempt = 1, 3 do
+        local okGet, body = pcall(game.HttpGet, game, url .. "?t=" .. tostring(os.time()) .. attempt)
+        if okGet and looksLikeCode(body) then sources[#sources + 1] = {body, "github"} break end
+        task.wait(attempt)
+    end
+    if #sources == 0 then
+        local okGet, body = pcall(game.HttpGet, game, "https://cdn.jsdelivr.net/gh/ricelp8-coder/koch@main/" .. release.Release)
+        if okGet and looksLikeCode(body) then sources[#sources + 1] = {body, "mirror"} end
+    end
+    if hasFiles and type(readfile) == "function" and type(isfile) == "function" then
+        local okRead, body = pcall(function() return isfile(cachePath) and readfile(cachePath) or nil end)
+        if okRead and looksLikeCode(body) then sources[#sources + 1] = {body, "cache"} end
+    end
+    local source, run, compileError
+    for _, s in ipairs(sources) do
+        run, compileError = loadstring(s[1], "DiamondHubRelease")
+        if run then
+            source = s[1]
+            if s[2] ~= "github" then say("GitHub unreachable, loaded from " .. s[2]) end
+            break
+        end
+    end
+    if not run then
+        error(#sources == 0 and "could not download the script (GitHub returned an error page), try again in a minute"
+            or ("compile error: " .. tostring(compileError)), 0)
+    end
     if release.RequiresCache and not hasFiles then
         error("file APIs are required for Auto Execute", 0)
     end
     if hasFiles then
         pcall(function()
             if not isfolder(release.Folder) then makefolder(release.Folder) end
-            writefile(release.Folder .. "/Hub.lua", source)
+            writefile(cachePath, source)
         end)
     end
     env.__DiamondLoaderBusy[url] = nil
